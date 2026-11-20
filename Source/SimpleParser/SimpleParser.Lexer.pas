@@ -2365,10 +2365,8 @@ begin
         else
           if NewLine and (FBuffer.Buf[FBuffer.Run] <> #9) and (FBuffer.Buf[FBuffer.Run] <> #32) then
             NewLine := False;
+          Inc(FBuffer.Run);
       end;
-      // DS-812: a newline or quote scan can already have reached the final NUL.
-      if FBuffer.Buf[FBuffer.Run] <> #0 then
-        Inc(FBuffer.Run);
     until False;
   end
   else
