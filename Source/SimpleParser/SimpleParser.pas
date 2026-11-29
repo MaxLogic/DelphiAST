@@ -207,6 +207,7 @@ type
     procedure InitAhead;
     procedure VariableTail;
     function GetInRound: Boolean;
+    procedure GenericClose;
     function GetUseDefines: Boolean;
     function GetScopedEnums: Boolean;
     procedure SetUseDefines(const Value: Boolean);
@@ -5061,8 +5062,17 @@ begin
   begin
     Expected(ptLower);
     TypeArgs;
-    Expected(ptGreater);
+    GenericClose;
   end;
+end;
+
+procedure TmwSimplePasPar.GenericClose;
+begin
+  // At a type argument or parameter close, >= means > followed by =.
+  if TokenID = ptGreaterEqual then
+    Lexer.RunPos := Lexer.RunPos - 1
+  else
+    Expected(ptGreater);
 end;
 
 procedure TmwSimplePasPar.TypeParamDecl;
@@ -5103,11 +5113,7 @@ procedure TmwSimplePasPar.TypeParams;
 begin
   Expected(ptLower);
   TypeParamDeclList;
-  // workaround for TSomeClass< T >= class(TObject)
-  if TokenID = ptGreaterEqual then
-    Lexer.RunPos := Lexer.RunPos - 1
-  else
-    Expected(ptGreater);
+  GenericClose;
 end;
 
 procedure TmwSimplePasPar.TypeReferenceType;
