@@ -292,7 +292,7 @@ type
     function IsIdentifiers(AChar: Char): Boolean; inline;
     function HashValue(AChar: Char): Integer;
     function EvaluateComparison(AValue1: Extended; const AOper: String; AValue2: Extended): Boolean;
-    function EvaluateConditionalExpression(const AParams: String): Boolean;
+    function EvaluateConditionalExpression(const aParams: String): Boolean;
     procedure IncludeFile;
     function GetIncludeFileNameFromToken(const IncludeToken: string): string;
     function GetOrigin: string;
@@ -394,9 +394,6 @@ implementation
 
 uses
   StrUtils;
-
-type
-  TmwPasLexExpressionEvaluation = (leeNone, leeAnd, leeOr);
 
 procedure MakeIdentTable;
 var
@@ -1728,116 +1725,132 @@ begin
     Result := False;
 end;
 
-function TmwBasePasLex.EvaluateConditionalExpression(const AParams: String): Boolean;
+function TmwBasePasLex.EvaluateConditionalExpression(const aParams: String): Boolean;
 var
-  LParams: String;
-  LDefine: String;
-  LEvaluation: TmwPasLexExpressionEvaluation;
-  LIsComVer: Boolean;
-  LIsRtlVer: Boolean;
-  LOper: string;
-  LValue: Extended;
-  p, LBracketLevel: Integer;
-begin
-  { TODO : Expand support for <=> evaluations (complicated to do). Expand support for NESTED expressions }
-  LEvaluation := leeNone;
-  LParams := TrimLeft(AParams);
-  LIsComVer := Pos('COMPILERVERSION', LParams) = 1;
-  LIsRtlVer := Pos('RTLVERSION', LParams) = 1;
-  if LIsComVer or LIsRtlVer then //simple parser which covers most frequent use cases
+  lLength, lPos: Integer;
+  lValid: Boolean;
+
+  procedure SkipSpace;
   begin
-    Result := False;
-    if LIsComVer then
-      Delete(LParams, 1, Length('COMPILERVERSION'));
-    if LIsRtlVer then
-      Delete(LParams, 1, Length('RTLVERSION'));
-    while (LParams <> '') and (LParams[1] = ' ') do
-      Delete(LParams, 1, 1);
-    p := Pos(' ', LParams);
-    if p > 0 then
+    while (lPos <= lLength) and (aParams[lPos] <= ' ') do
+      Inc(lPos);
+  end;
+
+  function Accept(const aToken: string): Boolean;
+  var
+    lNext: Integer;
+  begin
+    SkipSpace;
+    lNext := lPos + Length(aToken);
+    Result := (Copy(aParams, lPos, Length(aToken)) = aToken) and
+      (not CharInSet(aToken[1], ['A'..'Z']) or (lNext > lLength) or
+        not IsIdentifiers(aParams[lNext]));
+    if Result then
+      lPos := lNext;
+  end;
+
+  function ReadIdentifier: string;
+  var
+    lStart: Integer;
+  begin
+    SkipSpace;
+    lStart := lPos;
+    while (lPos <= lLength) and IsIdentifiers(aParams[lPos]) do
+      Inc(lPos);
+    Result := Copy(aParams, lStart, lPos - lStart);
+  end;
+
+  function ParseVersionComparison(const aVersion: Extended): Boolean;
+  var
+    lStart: Integer;
+    lOperator: string;
+    lOperand: Extended;
+  begin
+    SkipSpace;
+    lStart := lPos;
+    if Accept('<>') or Accept('<=') or Accept('>=') or Accept('=') or
+      Accept('<') or Accept('>') then
     begin
-      LOper := Copy(LParams, 1, p-1);
-      Delete(LParams, 1, p);
-      while (LParams <> '') and (LParams[1] = ' ') do
-        Delete(LParams, 1, 1);
-      p := Pos(' ', LParams);
-      if p = 0 then
-        p := Length(LParams) + 1;
-      if TryParseVersionOperand(Copy(LParams, 1, p-1), LValue) then
-      begin
-        Delete(LParams, 1, p);
-        while (LParams <> '') and (LParams[1] = ' ') do
-          Delete(LParams, 1, 1);
-        if LParams = '' then
-          if LIsComVer then
-            Result := EvaluateComparison(CompilerVersion, LOper, LValue)
-          else if LIsRtlVer then
-            Result := EvaluateComparison(RTLVersion, LOper, LValue);
-      end;
+      lOperator := Copy(aParams, lStart, lPos - lStart);
+      SkipSpace;
+      lStart := lPos;
+      while (lPos <= lLength) and CharInSet(aParams[lPos], ['0'..'9', '.']) do
+        Inc(lPos);
+      lValid := TryParseVersionOperand(Copy(aParams, lStart, lPos - lStart), lOperand);
+      Result := lValid and EvaluateComparison(aVersion, lOperator, lOperand);
+    end else begin
+      lValid := False;
+      Result := False;
     end;
-  end else
-  if (Pos('DEFINED(', LParams) = 1) or (Pos('NOT DEFINED(', LParams) = 1) or (Pos('(', LParams) = 1) then
+  end;
+
+  function ParseOr: Boolean; forward;
+
+  function ParseUnary: Boolean;
+  var
+    lDefine: string;
   begin
-    Result := True; // Optimistic
-    repeat
-      if Pos('DEFINED(', LParams) = 1 then
+    if Accept('NOT') then
+      Exit(not ParseUnary);
+    if Accept('(') then
+    begin
+      Result := ParseOr;
+      lValid := lValid and Accept(')');
+      Exit;
+    end;
+    if Accept('DEFINED') then
+    begin
+      if not Accept('(') then
       begin
-        LDefine := Copy(LParams, 9, Pos(')', LParams) - 9);
-        LParams := TrimLeft(Copy(LParams, 10 + Length(LDefine), Length(AParams) - (9 + Length(LDefine))));
-        case LEvaluation of
-          leeNone: Result := IsDefined(LDefine);
-          leeAnd: Result := Result and IsDefined(LDefine);
-          leeOr: Result := Result or IsDefined(LDefine);
-        end;
-      end
-      else if Pos('NOT DEFINED(', LParams) = 1 then
-      begin
-        LDefine := Copy(LParams, 13, Pos(')', LParams) - 13);
-        LParams := TrimLeft(Copy(LParams, 14 + Length(LDefine), Length(AParams) - (13 + Length(LDefine))));
-        case LEvaluation of
-          leeNone: Result := (not IsDefined(LDefine));
-          leeAnd: Result := Result and (not IsDefined(LDefine));
-          leeOr: Result := Result or (not IsDefined(LDefine));
-        end;
-      end
-      else if Pos('(', LParams) = 1 then
-      begin
-        LBracketLevel := 1;
-        for p := 2 to Length(LParams) do
-          case LParams[p] of
-            '(': Inc(LBracketLevel);
-            ')':
-            begin
-              Dec(LBracketLevel);
-              if LBracketLevel = 0 then
-                Break;
-            end;
-          end;
-        if LBracketLevel = 0 then // matching closing bracket was found
-        begin
-          LDefine := Copy(LParams, 2, p - 2);
-          LParams := TrimLeft(Copy(LParams, p + 1));
-          case LEvaluation of
-            leeNone: Result := EvaluateConditionalExpression(LDefine);
-            leeAnd: Result := Result and EvaluateConditionalExpression(LDefine);
-            leeOr: Result := Result or EvaluateConditionalExpression(LDefine);
-          end;
-        end;
+        lValid := False;
+        Exit(False);
       end;
-      // Determine next Evaluation
-      if Pos('AND ', LParams) = 1 then
-      begin
-        LEvaluation := leeAnd;
-        LParams := TrimLeft(Copy(LParams, 4, Length(LParams) - 3));
-      end
-      else if Pos('OR ', LParams) = 1 then
-      begin
-        LEvaluation := leeOr;
-        LParams := TrimLeft(Copy(LParams, 3, Length(LParams) - 2));
-      end;
-    until not ((Pos('DEFINED(', LParams) = 1) or (Pos('NOT DEFINED(', LParams) = 1) or (Pos('(', LParams) = 1));
-  end else
+      lDefine := ReadIdentifier;
+      lValid := (lDefine <> '') and Accept(')');
+      Exit(lValid and IsDefined(lDefine));
+    end;
+    if Accept('COMPILERVERSION') then
+      Exit(ParseVersionComparison(CompilerVersion));
+    if Accept('RTLVERSION') then
+      Exit(ParseVersionComparison(RTLVersion));
+    if Accept('TRUE') then
+      Exit(True);
+    lValid := Accept('FALSE');
     Result := False;
+  end;
+
+  function ParseAnd: Boolean;
+  var
+    lRight: Boolean;
+  begin
+    Result := ParseUnary;
+    while lValid and Accept('AND') do
+    begin
+      // Parse the right operand even when the accumulated value is false.
+      lRight := ParseUnary;
+      Result := Result and lRight;
+    end;
+  end;
+
+  function ParseOr: Boolean;
+  var
+    lRight: Boolean;
+  begin
+    Result := ParseAnd;
+    while lValid and Accept('OR') do
+    begin
+      lRight := ParseAnd;
+      Result := Result or lRight;
+    end;
+  end;
+
+begin
+  lLength := Length(aParams);
+  lPos := 1;
+  lValid := True;
+  Result := ParseOr;
+  SkipSpace;
+  Result := lValid and (lPos > lLength) and Result;
 end;
 
 procedure TmwBasePasLex.ColonProc;
