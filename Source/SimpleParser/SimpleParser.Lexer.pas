@@ -1846,8 +1846,9 @@ var
     while lValid and Accept('.') do
       lValid := lValid and (ReadIdentifier <> '');
 
-    // DECLARED needs declaration context. MaxLogic.Process's Windows
-    // constant fallback remains unknown until DS-842.
+    // DECLARED, SizeOf, and constant names evaluate to Unknown. A final Unknown
+    // skips this arm so ELSE can run or the next ELSEIF can be tested.
+    // See DS-842 and MaxLogic.Process.pas:55.
     if lValid and Accept('(') then
       SkipArguments;
   end;
@@ -1864,11 +1865,18 @@ var
       Exit;
 
     lText := ReadOperand;
-    if lValid and TryParseVersionOperand(lText, lOperand) then
-      if EvaluateComparison(aVersion, lOperator, lOperand) then
-        Result := cvTrue
-      else
-        Result := cvFalse;
+    if not lValid then
+      Exit;
+    if not TryParseVersionOperand(lText, lOperand) then
+    begin
+      // ReadOperand returns text only for a numeric literal.
+      lValid := lValid and (lText = '');
+      Exit;
+    end;
+    if EvaluateComparison(aVersion, lOperator, lOperand) then
+      Result := cvTrue
+    else
+      Result := cvFalse;
   end;
 
   function ParseOr: TConditionalValue; forward;
