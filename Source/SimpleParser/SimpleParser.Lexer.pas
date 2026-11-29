@@ -1726,7 +1726,10 @@ begin
 end;
 
 function TmwBasePasLex.EvaluateConditionalExpression(const aParams: String): Boolean;
+type
+  TConditionalValue = (cvUnknown, cvFalse, cvTrue);
 var
+  lValue: TConditionalValue;
   lLength, lPos: Integer;
   lValid: Boolean;
 
@@ -1760,38 +1763,132 @@ var
     Result := Copy(aParams, lStart, lPos - lStart);
   end;
 
-  function ParseVersionComparison(const aVersion: Extended): Boolean;
+  function ReadComparison: string;
   var
     lStart: Integer;
-    lOperator: string;
-    lOperand: Extended;
   begin
     SkipSpace;
     lStart := lPos;
     if Accept('<>') or Accept('<=') or Accept('>=') or Accept('=') or
       Accept('<') or Accept('>') then
-    begin
-      lOperator := Copy(aParams, lStart, lPos - lStart);
-      SkipSpace;
-      lStart := lPos;
-      while (lPos <= lLength) and CharInSet(aParams[lPos], ['0'..'9', '.']) do
-        Inc(lPos);
-      lValid := TryParseVersionOperand(Copy(aParams, lStart, lPos - lStart), lOperand);
-      Result := lValid and EvaluateComparison(aVersion, lOperator, lOperand);
-    end else begin
-      lValid := False;
-      Result := False;
-    end;
+      Result := Copy(aParams, lStart, lPos - lStart)
+    else
+      Result := '';
   end;
 
-  function ParseOr: Boolean; forward;
+  procedure SkipString;
+  begin
+    // Pascal escapes a quote by doubling it.
+    repeat
+      Inc(lPos);
+      while (lPos <= lLength) and (aParams[lPos] <> '''') do
+        Inc(lPos);
+      lValid := lValid and (lPos <= lLength);
+      if not lValid then
+        Exit;
+      Inc(lPos);
+    until (lPos > lLength) or (aParams[lPos] <> '''');
+  end;
 
-  function ParseUnary: Boolean;
+  procedure SkipArguments;
+  var
+    lDepth: Integer;
+  begin
+    lDepth := 1;
+    while (lPos <= lLength) and (lDepth > 0) do
+    begin
+      case aParams[lPos] of
+        '(':
+          Inc(lDepth);
+        ')':
+          Dec(lDepth);
+        '''':
+          begin
+            SkipString;
+            Continue;
+          end;
+      end;
+      Inc(lPos);
+    end;
+    lValid := lValid and (lDepth = 0);
+  end;
+
+  function ReadOperand: string;
+  var
+    lStart: Integer;
+    lName: string;
+  begin
+    SkipSpace;
+    lStart := lPos;
+    Result := '';
+    if lPos > lLength then
+    begin
+      lValid := False;
+      Exit;
+    end;
+
+    if CharInSet(aParams[lPos], ['0'..'9']) then
+    begin
+      while (lPos <= lLength) and CharInSet(aParams[lPos], ['0'..'9', '.']) do
+        Inc(lPos);
+      Exit(Copy(aParams, lStart, lPos - lStart));
+    end;
+
+    if aParams[lPos] = '''' then
+    begin
+      SkipString;
+      Exit;
+    end;
+
+    lName := ReadIdentifier;
+    lValid := lValid and (lName <> '') and (lName <> 'AND') and
+      (lName <> 'OR') and (lName <> 'NOT');
+    while lValid and Accept('.') do
+      lValid := lValid and (ReadIdentifier <> '');
+
+    // DECLARED needs declaration context. MaxLogic.Process's Windows
+    // constant fallback remains unknown until DS-842.
+    if lValid and Accept('(') then
+      SkipArguments;
+  end;
+
+  function ParseVersionComparison(const aVersion: Extended): TConditionalValue;
+  var
+    lOperator, lText: string;
+    lOperand: Extended;
+  begin
+    Result := cvUnknown;
+    lOperator := ReadComparison;
+    lValid := lValid and (lOperator <> '');
+    if not lValid then
+      Exit;
+
+    lText := ReadOperand;
+    if lValid and TryParseVersionOperand(lText, lOperand) then
+      if EvaluateComparison(aVersion, lOperator, lOperand) then
+        Result := cvTrue
+      else
+        Result := cvFalse;
+  end;
+
+  function ParseOr: TConditionalValue; forward;
+
+  function ParseUnary: TConditionalValue;
   var
     lDefine: string;
   begin
     if Accept('NOT') then
-      Exit(not ParseUnary);
+    begin
+      case ParseUnary of
+        cvTrue:
+          Result := cvFalse;
+        cvFalse:
+          Result := cvTrue;
+      else
+        Result := cvUnknown;
+      end;
+      Exit;
+    end;
     if Accept('(') then
     begin
       Result := ParseOr;
@@ -1800,47 +1897,58 @@ var
     end;
     if Accept('DEFINED') then
     begin
-      if not Accept('(') then
-      begin
-        lValid := False;
-        Exit(False);
-      end;
+      lValid := lValid and Accept('(');
+      if not lValid then
+        Exit(cvUnknown);
       lDefine := ReadIdentifier;
-      lValid := (lDefine <> '') and Accept(')');
-      Exit(lValid and IsDefined(lDefine));
+      lValid := lValid and (lDefine <> '') and Accept(')');
+      if lValid and IsDefined(lDefine) then
+        Exit(cvTrue);
+      Exit(cvFalse);
     end;
     if Accept('COMPILERVERSION') then
       Exit(ParseVersionComparison(CompilerVersion));
     if Accept('RTLVERSION') then
       Exit(ParseVersionComparison(RTLVersion));
     if Accept('TRUE') then
-      Exit(True);
-    lValid := Accept('FALSE');
-    Result := False;
+      Exit(cvTrue);
+    if Accept('FALSE') then
+      Exit(cvFalse);
+
+    ReadOperand;
+    if lValid and (ReadComparison <> '') then
+      ReadOperand;
+    Result := cvUnknown;
   end;
 
-  function ParseAnd: Boolean;
+  function ParseAnd: TConditionalValue;
   var
-    lRight: Boolean;
+    lRight: TConditionalValue;
   begin
     Result := ParseUnary;
     while lValid and Accept('AND') do
     begin
-      // Parse the right operand even when the accumulated value is false.
+      // Always parse the right side so a malformed operand still refuses the directive.
       lRight := ParseUnary;
-      Result := Result and lRight;
+      if cvFalse in [Result, lRight] then
+        Result := cvFalse
+      else if lRight = cvUnknown then
+        Result := cvUnknown;
     end;
   end;
 
-  function ParseOr: Boolean;
+  function ParseOr: TConditionalValue;
   var
-    lRight: Boolean;
+    lRight: TConditionalValue;
   begin
     Result := ParseAnd;
     while lValid and Accept('OR') do
     begin
       lRight := ParseAnd;
-      Result := Result or lRight;
+      if cvTrue in [Result, lRight] then
+        Result := cvTrue
+      else if lRight = cvUnknown then
+        Result := cvUnknown;
     end;
   end;
 
@@ -1848,9 +1956,9 @@ begin
   lLength := Length(aParams);
   lPos := 1;
   lValid := True;
-  Result := ParseOr;
+  lValue := ParseOr;
   SkipSpace;
-  Result := lValid and (lPos > lLength) and Result;
+  Result := lValid and (lPos > lLength) and (lValue = cvTrue);
 end;
 
 procedure TmwBasePasLex.ColonProc;
