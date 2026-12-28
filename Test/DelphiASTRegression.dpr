@@ -216,7 +216,8 @@ begin
   end;
 end;
 
-procedure RunCase(const Name, Source: string; Check: TCheck = nil; Reject: Boolean = False);
+procedure RunCase(const Name, Source: string; Check: TCheck = nil;
+  Reject: Boolean = False; const Diagnostic: string = '');
 var
   Builder: TPasSyntaxTreeBuilder;
   Stream: TStringStream;
@@ -234,6 +235,8 @@ begin
           begin
             if not Reject then
               raise;
+            if Diagnostic <> '' then
+              Require(Pos(Diagnostic, E.Message) > 0, 'unexpected diagnostic: ' + E.Message);
             Success(Name);
             Exit;
           end;
@@ -445,7 +448,11 @@ begin
   RunCase('underscored helper', Body + '42._Format;' + Finish, CheckHelper);
   RunCase('string helper', Body + '''can''''t''.Trim.ToUpper;' + Finish, CheckHelper);
   RunCase('float helper', Body + '1.5.ToString;' + Finish, CheckHelper);
-  RunCase('missing member', Body + '''abc''.;' + Finish, nil, True);
+  RunCase('missing member', Body + '''abc''.;' + Finish, nil, True, 'Missing expression operand');
+  RunCase('missing right operand', Body + 'X := 1 * 2 + ;' + Finish, nil, True,
+    'Missing expression operand');
+  RunCase('missing unary operand', Body + 'X := not ;' + Finish, nil, True,
+    'Missing expression operand');
   RunCase('bare number', Body + '42;' + Finish, nil, True);
   RunCase('bare string', Body + '''abc'';' + Finish, nil, True);
   RunCase('numbers and labels', Header + 'const R = 1.; F = 1.25e-3; type T = 1..10; ' +

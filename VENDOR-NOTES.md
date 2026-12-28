@@ -88,3 +88,12 @@ buffers and parser-owned streams on parse failure.
 Adapted from Alexey Temushkin's [95425f5](https://github.com/alexeydott/DelphiAST/commit/95425f512cd103fd96a814ff5f89a2fa92868f3e)
 and [f420100](https://github.com/alexeydott/DelphiAST/commit/f420100b833eb4b87d8db172c1f0bb2220f0ad1f).
 The regression runner checks the boundary, handler calls and diagnostics.
+
+### Incomplete expressions
+
+Report a missing operand before popping a unary or binary operator's inputs.
+Release detached expression clones on failure, including partially assembled
+subtrees. Regression cases cover incomplete member access, a missing right
+operand after multiplication and a missing unary operand.
+
+Operand checks adapted from Alexey Temushkin's [db0b823](https://github.com/alexeydott/DelphiAST/commit/db0b823d6be5a8b4c196ca4ebb53c56b8fcaeba4).

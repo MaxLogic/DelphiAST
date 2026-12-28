@@ -273,9 +273,16 @@ begin
     begin
       if TOperators.IsOpName(Node.Typ) then
         case TOperators.Items[Node.Typ].Kind of
-          okUnary: Node.AddChild(Stack.Pop);
+          okUnary:
+            begin
+              if Stack.Count < 1 then
+                raise EParserException.Create(Node.Line, Node.Col, Node.FileName, 'Missing expression operand');
+              Node.AddChild(Stack.Pop);
+            end;
           okBinary:
             begin
+              if Stack.Count < 2 then
+                raise EParserException.Create(Node.Line, Node.Col, Node.FileName, 'Missing expression operand');
               SecondNode := Stack.Pop;
               Node.AddChild(Stack.Pop);
               Node.AddChild(SecondNode);
@@ -284,6 +291,8 @@ begin
       Stack.Push(Node);
     end;
 
+    if Stack.Count = 0 then
+      raise EParserException.Create(Root.Line, Root.Col, Root.FileName, 'Missing expression operand');
     Root.AddChild(Stack.Pop);
 
     Assert(Stack.Count = 0);
@@ -350,13 +359,22 @@ class procedure TExpressionTools.RawNodeListToTree(RawParentNode: TSyntaxNode; R
   NewRoot: TSyntaxNode);
 var
   PreparedNodeList, ReverseNodeList: TList<TSyntaxNode>;
+  Node: TSyntaxNode;
 begin
   try
     PreparedNodeList := PrepareExpr(RawNodeList);
     try
       ReverseNodeList := ExprToReverseNotation(PreparedNodeList);
       try
-        NodeListToTree(ReverseNodeList, NewRoot);
+        try
+          NodeListToTree(ReverseNodeList, NewRoot);
+        except
+          // In postfix order each child precedes its owner. Free only detached roots.
+          for Node in ReverseNodeList do
+            if Node.ParentNode = nil then
+              Node.Free;
+          raise;
+        end;
       finally
         ReverseNodeList.Free;
       end;
