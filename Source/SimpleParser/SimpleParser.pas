@@ -3996,8 +3996,14 @@ begin
           ClassClass;
 
         NextToken;
-        while (TokenID = ptIdentifier) and (ExID in [ptUnknown, ptWinApi]) do
+        while TokenID in [ptIdentifier, ptSquareOpen] do
         begin
+          // Keep the attributes on the owner, even if a method follows.
+          if TokenID = ptSquareOpen then
+            CustomAttribute;
+          if (TokenID <> ptIdentifier) or
+            (ExID in [ptAutomated, ptPrivate, ptProtected, ptPublic, ptPublished, ptStrict]) then
+            Break;
           ClassField;
           Semicolon;
         end;
@@ -4416,7 +4422,8 @@ begin
       else
         ConstantExpression;
     ptIdentifier, ptIntegerConst:
-      if Lexer.AheadTokenID in [ptSemiColon, ptEnd, ptRoundClose] then
+      if not (Lexer.AheadLex.IsAddOperator or Lexer.AheadLex.IsMulOperator or
+        (Lexer.AheadTokenID in [ptPoint, ptRoundOpen, ptSquareOpen, ptPointerSymbol])) then
         NextToken
       else
         ConstantExpression;

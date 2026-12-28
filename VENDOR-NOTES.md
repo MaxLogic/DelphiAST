@@ -64,3 +64,11 @@ These are local adaptations. The original PRs have broader or different diffs.
 Remaining exclusions from the original review include #340, #342 and #343
 (overlap with #346), #349 (incompatible with #346) and #348 (changes the
 procedural type tree shape read by DelphiSemantics).
+
+### Field and alignment follow-up
+
+Keep class storage across attributes and contextual names such as `Name`,
+`Index` and `Default`. Retain attribute nodes in declaration order and end
+the section before an instance method or new visibility section. Keep a
+simple alignment value as a leaf before a hint such as `deprecated`.
+The headless suite checks these boundaries.

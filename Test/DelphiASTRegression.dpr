@@ -225,6 +225,43 @@ begin
   Require(Seen = 'ABCIDKE', 'missing or duplicated fields: ' + Seen);
 end;
 
+procedure CheckAttributedFields(Root: TSyntaxNode);
+var
+  Owner, Child: TSyntaxNode;
+  Seen: string;
+begin
+  Owner := Root.FindNode([ntInterface, ntTypeSection, ntTypeDecl, ntType]);
+  Seen := '';
+  for Child in Owner.ChildNodes do
+    case Child.Typ of
+      ntAttributes:
+        begin
+          Require(Assigned(Child.FindNode(ntAttribute)), 'lost attribute');
+          Seen := Seen + '@';
+        end;
+      ntField:
+        begin
+          Require(Child.GetAttribute(anClass) = 'true', 'class field became instance field');
+          Seen := Seen + 'F';
+        end;
+      ntMethod:
+        begin
+          Require(not Child.HasAttribute(anClass), 'instance method became class method');
+          Seen := Seen + 'M';
+        end;
+    end;
+  Require(Seen = '@FFF@M', 'unexpected member order: ' + Seen);
+end;
+
+procedure CheckHintAlignment(Root: TSyntaxNode);
+var
+  Node: TSyntaxNode;
+begin
+  Node := Descendant(Root, ntType);
+  Require(Node.GetAttribute(anAlign) = '8', 'hint became part of the alignment');
+  Require(not Assigned(Node.FindNode(ntExpression)), 'simple alignment gained an expression');
+end;
+
 procedure CheckAlignment(Root: TSyntaxNode);
 var
   Node: TSyntaxNode;
@@ -323,6 +360,13 @@ begin
     'C: record I: Integer; end; public D: Integer; const K = 1; ' +
     'public E: Integer; class property Value: Integer read A; class procedure Run; end; ' +
     Impl + 'class procedure TBox.Run; begin end;' + Tail, CheckStorage);
+  RunCase('attributed class fields', Header + 'type TBox = class class var [Unsafe] A: TObject; ' +
+    'Name: string; B: Integer; [Unsafe] procedure P; end; ' +
+    Impl + 'procedure TBox.P; begin end;' + Tail, CheckAttributedFields);
+  RunCase('contextual class fields', Header + 'type TBox = class [Unsafe] class var ' +
+    'Name, Index, Default: string; [Unsafe] procedure P; end; ' +
+    Impl + 'procedure TBox.P; begin end;' + Tail, CheckAttributedFields);
+  RunCase('alignment before hint', RecordDecl + '8 deprecated; ' + Impl + Tail, CheckHintAlignment);
   RunCase('alignment expression', RecordDecl + '(SizeOf(Integer) * 2); ' + Impl + Tail, CheckAlignment);
   RunCase('bare alignment expression', RecordDecl + 'SizeOf(Integer) * 2; ' + Impl + Tail);
   RunCase('positive alignment', RecordDecl + '+4; ' + Impl + Tail);
