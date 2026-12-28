@@ -171,6 +171,7 @@ const
     ptReintroduce,
     ptSafeCall,
     ptStdCall,
+    ptWinApi,
     ptVirtual,
     ptDeprecated,
     ptLibrary,
@@ -628,7 +629,8 @@ end;
 procedure TmwSimplePasPar.ForwardDeclaration;
 begin
   NextToken;
-  Semicolon;
+  if TokenID = ptSemiColon then
+    Semicolon;
 end;
 
 procedure TmwSimplePasPar.ObjectProperty;
@@ -670,13 +672,11 @@ end;
 
 type
   TStringStreamHelper = class helper for TStringStream
-    function GetDataString: string;
-  {$IFNDEF FPC}
-    property DataString: string read GetDataString;
-  {$ENDIF}
+    // GetDataString shadows the FPC DataString getter and calls itself.
+    function SourceText: string;
   end;
 
-function TStringStreamHelper.GetDataString: string;
+function TStringStreamHelper.SourceText: string;
 {$IFNDEF FPC}
 var
   Encoding: TEncoding;
@@ -697,8 +697,7 @@ var
   Bytes: TBytes;
 begin
   Encoding := nil;
-  SetLength(Bytes, Self.Size);
-  Bytes := BytesOf(DataString);
+  Bytes := BytesOf(Self.DataString);
   TEncoding.GetBufferEncoding(Bytes, Encoding);
   Result := Encoding.GetString(Bytes, Length(Encoding.GetPreamble), Size);
 {$ENDIF}
@@ -731,7 +730,7 @@ begin
   end
   else
     StringStream := TStringStream(SourceStream);
-  FLexer.Origin := StringStream.GetDataString;
+  FLexer.Origin := StringStream.SourceText;
   ParseFile;
   if OwnStream then
     StringStream.Free;
@@ -1856,7 +1855,7 @@ end;
 procedure TmwSimplePasPar.ObjectMethodDirective;
 begin
   while ExID in [ptAbstract, ptCdecl, ptDynamic, ptExport, ptExternal, ptFar,
-    ptMessage, ptNear, ptOverload, ptPascal, ptRegister, ptSafeCall, ptStdCall,
+    ptMessage, ptNear, ptOverload, ptPascal, ptRegister, ptSafeCall, ptStdCall, ptWinApi,
     ptVirtual, ptDeprecated, ptLibrary, ptPlatform, ptStatic, ptInline] do
   begin
     ProceduralDirective;
@@ -2151,7 +2150,7 @@ begin
 
   while ExID in [ptAbstract, ptCdecl, ptDynamic, ptExport, ptExternal, ptDelayed, ptFar,
     ptMessage, ptNear, ptOverload, ptOverride, ptPascal, ptRegister,
-    ptReintroduce, ptSafeCall, ptStdCall, ptVirtual, ptLibrary,
+    ptReintroduce, ptSafeCall, ptStdCall, ptWinApi, ptVirtual, ptLibrary,
     ptPlatform, ptLocal, ptVarargs, ptAssembler, ptStatic, ptInline, ptForward,
     ptExperimental, ptDeprecated, ptNoreturn] do
   begin
@@ -2650,7 +2649,7 @@ begin {removed ptIntegerConst jdj-Put back in for labels}
   while TokenID in [ptAddressOp, ptAsm, ptBegin, ptCase, ptConst, ptDoubleAddressOp,
     ptFor, ptGoTo, ptIdentifier, ptIf, ptInherited, ptInline, ptIntegerConst,
     ptPointerSymbol, ptRaise, ptRoundOpen, ptRepeat, ptSemiColon, ptString,
-    ptTry, ptVar, ptWhile, ptWith] do
+    ptStringConst, ptFloat, ptTry, ptVar, ptWhile, ptWith] do
   begin
     Statement;
     Semicolon;
@@ -2725,19 +2724,17 @@ begin
       begin
         InlineStatement;
       end;
-    ptIntegerConst:
+    ptIntegerConst, ptFloat, ptStringConst:
       begin
         FLexer.InitAhead;
-        case Lexer.AheadTokenID of
-          ptColon:
-            begin
-              LabeledStatement;
-            end;
+        if (TokenID = ptIntegerConst) and (Lexer.AheadTokenID = ptColon) then
+          LabeledStatement
+        else if Lexer.AheadTokenID = ptPoint then
+          Expression
         else
-          begin
-            SynError(InvalidLabeledStatement);
-            NextToken;
-          end;
+        begin
+          SynError(InvalidLabeledStatement);
+          NextToken;
         end;
       end;
     ptRepeat:
@@ -3246,7 +3243,7 @@ begin
       begin
         NextToken;
       end;
-    ptStdCall:
+    ptStdCall, ptWinApi:
       begin
         NextToken;
       end;
@@ -3999,7 +3996,7 @@ begin
           ClassClass;
 
         NextToken;
-        while (TokenID = ptIdentifier) and (ExID = ptUnknown) do
+        while (TokenID = ptIdentifier) and (ExID in [ptUnknown, ptWinApi]) do
         begin
           ClassField;
           Semicolon;
@@ -4011,7 +4008,7 @@ begin
           ClassClass;
 
         NextToken;
-        while (TokenID = ptIdentifier) and (ExID = ptUnknown) do
+        while (TokenID = ptIdentifier) and (ExID in [ptUnknown, ptWinApi]) do
         begin
           ConstantDeclaration;
           Semicolon;
@@ -4228,7 +4225,7 @@ begin
   end;
   while TheTokenID in [ptAbstract, ptCdecl, ptDynamic, ptExport, ptExternal, ptFar,
     ptMessage, ptNear, ptOverload, ptOverride, ptPascal, ptRegister,
-    ptReintroduce, ptSafeCall, ptStdCall, ptVirtual, ptStatic, ptInline, ptVarargs, ptNoreturn] do
+    ptReintroduce, ptSafeCall, ptStdCall, ptWinApi, ptVirtual, ptStatic, ptInline, ptVarargs, ptNoreturn] do
   // DR 2001-11-14 no checking for deprecated etc. since it's captured by the typedecl
   begin
     if TokenID = ptSemiColon then Semicolon;
@@ -4388,16 +4385,46 @@ begin
 end;
 
 procedure TmwSimplePasPar.RecordAlignValue;
-begin
-  if TokenID = ptRoundOpen then
+
+  function SimpleGroup: Boolean;
   begin
-    RoundOpen;
-    if TokenID in [ptIdentifier, ptIntegerConst] then
-      NextToken;
-    RoundClose;
-  end
+    Result := False;
+    if not (Lexer.AheadTokenID in [ptIdentifier, ptIntegerConst]) then Exit;
+    Lexer.AheadNext;
+    if Lexer.AheadTokenID <> ptRoundClose then Exit;
+    Lexer.AheadNext;
+    Result := not (Lexer.AheadLex.IsAddOperator or Lexer.AheadLex.IsMulOperator);
+  end;
+
+begin
+  // Preserve the original trees for simple values, including their round nodes.
+  Lexer.InitAhead;
+  case TokenID of
+    ptRoundOpen:
+      if Lexer.AheadTokenID = ptRoundClose then
+      begin
+        RoundOpen;
+        Expected(ptIntegerConst);
+        RoundClose;
+      end
+      else if SimpleGroup then
+      begin
+        RoundOpen;
+        NextToken;
+        RoundClose;
+      end
+      else
+        ConstantExpression;
+    ptIdentifier, ptIntegerConst:
+      if Lexer.AheadTokenID in [ptSemiColon, ptEnd, ptRoundClose] then
+        NextToken
+      else
+        ConstantExpression;
+    ptPlus, ptMinus, ptNot:
+      ConstantExpression;
   else
     Expected(ptIntegerConst);
+  end;
 end;
 
 procedure TmwSimplePasPar.RecordFieldConstant;
@@ -4872,7 +4899,7 @@ begin
   case GenID of
     ptAbstract, ptDynamic, ptMessage, ptNoreturn, ptOverload, ptOverride, ptReintroduce, ptVirtual:
       DirectiveBinding;
-    ptCdecl, ptPascal, ptRegister, ptSafeCall, ptStdCall:
+    ptCdecl, ptPascal, ptRegister, ptSafeCall, ptStdCall, ptWinApi:
       DirectiveCalling;
     ptExport, ptFar, ptNear:
       Directive16Bit;
@@ -4913,12 +4940,13 @@ begin
       SynError(InvalidExportedHeading);
     end;
   end;
-  if TokenID = ptSemiColon then Semicolon;
+  // A new routine requires a separator even when the previous heading has no directives.
+  if TokenID in [ptSemiColon, ptProcedure, ptFunction] then Semicolon;
 
   //TODO: Add FINAL
   while ExID in [ptAbstract, ptCdecl, ptDynamic, ptExport, ptExternal, ptFar,
     ptMessage, ptNear, ptOverload, ptOverride, ptPascal, ptRegister,
-    ptReintroduce, ptSafeCall, ptStdCall, ptVirtual,
+    ptReintroduce, ptSafeCall, ptStdCall, ptWinApi, ptVirtual,
     ptDeprecated, ptLibrary, ptPlatform, ptLocal, ptVarargs,
     ptStatic, ptInline, ptAssembler, ptForward, ptDelayed, ptNoreturn] do
   begin
@@ -5581,7 +5609,7 @@ begin
   end;
 
   while ExID in [ptCdecl, ptExport, ptFar, ptNear, ptOverload, ptOverride,
-    ptPascal, ptRegister, ptSafeCall, ptStdCall, ptStatic, ptVarargs] do
+    ptPascal, ptRegister, ptSafeCall, ptStdCall, ptWinApi, ptStatic, ptVarargs] do
   begin
     ProceduralDirective;
   end;
@@ -5611,7 +5639,7 @@ begin
   end;
 
   while ExID in [ptCdecl, ptExport, ptFar, ptNear, ptOverload, ptOverride,
-    ptPascal, ptRegister, ptSafeCall, ptStdCall, ptStatic, ptVarargs] do
+    ptPascal, ptRegister, ptSafeCall, ptStdCall, ptWinApi, ptStatic, ptVarargs] do
   begin
     ProceduralDirective;
   end;

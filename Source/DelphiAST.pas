@@ -49,6 +49,8 @@ type
   private type
     TTreeBuilderMethod = procedure of object;
   private
+    FClassStorageOwner: TSyntaxNode;
+    FAlignment: TStringBuilder;
     procedure BuildExpressionTree(ExpressionMethod: TTreeBuilderMethod);
     procedure BuildParametersList(ParametersListMethod: TTreeBuilderMethod);
     procedure RearrangeVarSection(const VarSect: TSyntaxNode);
@@ -91,6 +93,7 @@ type
     procedure ClassMethod; override;
     procedure ClassMethodResolution; override;
     procedure ClassMethodHeading; override;
+    procedure ClassMethodOrProperty; override;
     procedure ClassProcedureHeading; override;
     procedure ClassProperty; override;
     procedure ClassReferenceType; override;
@@ -183,6 +186,7 @@ type
     procedure PropertyName; override;
     procedure PropertyParameterList; override;
     procedure RaiseStatement; override;
+    procedure NextToken; override;
     procedure RecordAlignValue; override;
     procedure RecordConstraint; override;
     procedure RecordFieldConstant; override;
@@ -727,8 +731,25 @@ end;
 
 procedure TPasSyntaxTreeBuilder.ClassClass;
 begin
-  FStack.Peek.SetAttribute(anClass, AttributeValues[atTrue]);
+  if FStack.Peek.Typ in [ntMethod, ntProperty] then
+    FStack.Peek.SetAttribute(anClass, AttributeValues[atTrue])
+  else
+    FClassStorageOwner := FStack.Peek;
   inherited;
+end;
+
+procedure TPasSyntaxTreeBuilder.ClassMethodOrProperty;
+var
+  PreviousOwner: TSyntaxNode;
+begin
+  // One class var section can declare multiple fields, including nested records.
+  PreviousOwner := FClassStorageOwner;
+  FClassStorageOwner := nil;
+  try
+    inherited;
+  finally
+    FClassStorageOwner := PreviousOwner;
+  end;
 end;
 
 procedure TPasSyntaxTreeBuilder.ClassField;
@@ -754,6 +775,8 @@ begin
 
       Temp := FStack.Push(ntField);
       try
+        if Assigned(FClassStorageOwner) and (Temp.ParentNode = FClassStorageOwner) then
+          Temp.SetAttribute(anClass, AttributeValues[atTrue]);
         Temp.AssignPositionFrom(Field);
 
         FStack.AddChild(Field.Clone);
@@ -1005,10 +1028,30 @@ begin
   end;
 end;
 
+procedure TPasSyntaxTreeBuilder.NextToken;
+begin
+  if Assigned(FAlignment) then
+    case TokenID of
+      ptDiv, ptMod, ptShl, ptShr, ptAnd, ptOr, ptXor:
+        FAlignment.Append(' ').Append(Lexer.Token).Append(' ');
+      ptNot:
+        FAlignment.Append(Lexer.Token).Append(' ');
+    else
+      FAlignment.Append(Lexer.Token);
+    end;
+  inherited;
+end;
+
 procedure TPasSyntaxTreeBuilder.RecordAlignValue;
 begin
-  FStack.Peek.SetAttribute(anAlign, Lexer.Token);
-  inherited;
+  // Collect consumed tokens, even when an include changes the source buffer.
+  FAlignment := TStringBuilder.Create;
+  try
+    inherited;
+    FStack.Peek.SetAttribute(anAlign, FAlignment.ToString);
+  finally
+    FreeAndNil(FAlignment);
+  end;
 end;
 
 procedure TPasSyntaxTreeBuilder.ConstSection;

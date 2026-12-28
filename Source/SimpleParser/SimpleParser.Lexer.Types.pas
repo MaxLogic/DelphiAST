@@ -269,7 +269,8 @@ type
     ptWordBool,
     ptWrite,
     ptWriteonly,
-    ptXor);
+    ptXor,
+    ptWinApi);
 
   TmwPasLexStatus = record
     CommentState: TCommentState;

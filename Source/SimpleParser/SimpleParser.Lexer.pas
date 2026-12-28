@@ -927,7 +927,8 @@ end;
 function TmwBasePasLex.Func72: TptTokenKind;
 begin
   Result := ptIdentifier;
-  if KeyComp('Static') then FExID := ptStatic;
+  if KeyComp('Static') then FExID := ptStatic else
+    if KeyComp('WinApi') then FExID := ptWinApi;
 end;
 
 function TmwBasePasLex.Func73: TptTokenKind;
@@ -2159,19 +2160,40 @@ begin
 end;
 
 procedure TmwBasePasLex.NumberProc;
+var
+  NextChar: Char;
+  Exponent: Integer;
 begin
-  Inc(FBuffer.Run);
   FTokenID := ptIntegerConst;
-  while CharInSet(FBuffer.Buf[FBuffer.Run], ['0'..'9', '.', 'e', 'E', '_']) do
-  begin
-    case FBuffer.Buf[FBuffer.Run] of
-      '.':
-        if FBuffer.Buf[FBuffer.Run + 1] = '.' then
-          Break
-        else
-          FTokenID := ptFloat
-    end;
+  while CharInSet(FBuffer.Buf[FBuffer.Run], ['0'..'9', '_']) do
     Inc(FBuffer.Run);
+
+  // Keep the dot in 1. and 1.5, but leave it for ranges and helper calls.
+  if FBuffer.Buf[FBuffer.Run] = '.' then
+  begin
+    NextChar := FBuffer.Buf[FBuffer.Run + 1];
+    if (NextChar <> '.') and (CharInSet(NextChar, ['0'..'9']) or
+      not IsIdentifiers(NextChar)) then
+    begin
+      FTokenID := ptFloat;
+      Inc(FBuffer.Run);
+      while CharInSet(FBuffer.Buf[FBuffer.Run], ['0'..'9', '_']) do
+        Inc(FBuffer.Run);
+    end;
+  end;
+
+  if CharInSet(FBuffer.Buf[FBuffer.Run], ['e', 'E']) then
+  begin
+    Exponent := FBuffer.Run + 1;
+    if CharInSet(FBuffer.Buf[Exponent], ['+', '-']) then
+      Inc(Exponent);
+    if CharInSet(FBuffer.Buf[Exponent], ['0'..'9']) then
+    begin
+      FTokenID := ptFloat;
+      FBuffer.Run := Exponent;
+      while CharInSet(FBuffer.Buf[FBuffer.Run], ['0'..'9', '_']) do
+        Inc(FBuffer.Run);
+    end;
   end;
 end;
 
