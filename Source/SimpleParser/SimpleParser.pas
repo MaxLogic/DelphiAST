@@ -730,10 +730,13 @@ begin
   end
   else
     StringStream := TStringStream(SourceStream);
-  FLexer.Origin := StringStream.SourceText;
-  ParseFile;
-  if OwnStream then
-    StringStream.Free;
+  try
+    FLexer.Origin := StringStream.SourceText;
+    ParseFile;
+  finally
+    if OwnStream then
+      StringStream.Free;
+  end;
 end;
 
 constructor TmwSimplePasPar.Create;

@@ -72,3 +72,19 @@ Keep class storage across attributes and contextual names such as `Name`,
 the section before an instance method or new visibility section. Keep a
 simple alignment value as a leaf before a hint such as `deprecated`.
 The headless suite checks these boundaries.
+
+### Include expansion
+
+Bound active include depth to 64 files in addition to the root. Reject the
+next expansion before opening it, including with define processing off.
+Guarded re-entry and sequential includes remain valid. Parse quoted names
+and both directive delimiters within the current token. Respect inactive
+branches for parenthesized includes. With an include handler installed,
+malformed filenames and excessive depth raise `EIncludeDirectiveError`
+(a subclass of `EIncludeError`) in the lexer. The tree builder reports
+`ESyntaxTreeException` with the directive's position. Release stacked
+buffers and parser-owned streams on parse failure.
+
+Adapted from Alexey Temushkin's [95425f5](https://github.com/alexeydott/DelphiAST/commit/95425f512cd103fd96a814ff5f89a2fa92868f3e)
+and [f420100](https://github.com/alexeydott/DelphiAST/commit/f420100b833eb4b87d8db172c1f0bb2220f0ad1f).
+The regression runner checks the boundary, handler calls and diagnostics.

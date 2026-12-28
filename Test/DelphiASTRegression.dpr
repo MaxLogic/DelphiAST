@@ -17,6 +17,13 @@ type
       out Content, FileName: string): Boolean;
   end;
 
+  TTestIncludes = class(TInterfacedObject, IIncludeHandler)
+  public
+    Calls, Levels: Integer;
+    function GetIncludeFileContent(const ParentFileName, IncludeName: string;
+      out Content, FileName: string): Boolean;
+  end;
+
   TCheck = procedure(Root: TSyntaxNode);
 
 var
@@ -75,6 +82,93 @@ procedure Failure(const Name: string; E: Exception);
 begin
   Inc(Failed);
   Writeln('FAILED ', Name, ': ', E.ClassName, ' ', E.Message);
+end;
+
+function TTestIncludes.GetIncludeFileContent(const ParentFileName, IncludeName: string;
+  out Content, FileName: string): Boolean;
+begin
+  Inc(Calls);
+  FileName := IncludeName;
+  if IncludeName = 'chain.inc' then
+  begin
+    // A finite chain also keeps a missing depth check safe to test.
+    if Calls < Levels then
+      Content := #13#10'  {$I chain.inc}'
+    else
+      Content := '{$DEFINE REACHED}';
+  end
+  else if IncludeName = 'guard.inc' then
+    Content := '{$IFNDEF ENTERED}{$DEFINE ENTERED}{$I guard.inc}{$ENDIF}'
+  else if IncludeName = 'empty.inc' then
+    Content := ''
+  else
+    raise Exception.Create('unexpected include "' + IncludeName + '"');
+  Result := True;
+end;
+
+procedure CheckIncludes(const Name, Directives: string; Levels, ExpectedCalls: Integer;
+  const ExpectedError: string = ''; UseDefines: Boolean = True);
+var
+  Builder: TPasSyntaxTreeBuilder;
+  Handler: TTestIncludes;
+  Stream: TStringStream;
+  Tree: TSyntaxNode;
+begin
+  try
+    Builder := TPasSyntaxTreeBuilder.Create;
+    try
+      Handler := TTestIncludes.Create;
+      Builder.IncludeHandler := Handler;
+      Builder.UseDefines := UseDefines;
+      Handler.Levels := Levels;
+      Stream := TStringStream.Create(Directives + ' unit Sample; interface implementation end.');
+      try
+        try
+          Tree := Builder.Run(Stream);
+          Tree.Free;
+          Require(ExpectedError = '', 'expected ' + ExpectedError);
+        except
+          on E: ESyntaxTreeException do
+          begin
+            Require((ExpectedError <> '') and (Pos(ExpectedError, E.Message) > 0),
+              'unexpected diagnostic: ' + E.Message);
+            if Levels > 64 then
+              Require((E.FileName = 'chain.inc') and (E.Line = 2) and (E.Col = 3),
+                'wrong include origin or position');
+          end;
+        end;
+        Require(Handler.Calls = ExpectedCalls, 'unexpected handler calls: ' + IntToStr(Handler.Calls));
+      finally
+        Stream.Free;
+      end;
+    finally
+      Builder.Free;
+    end;
+    Success(Name);
+  except
+    on E: Exception do Failure(Name, E);
+  end;
+end;
+
+procedure RunIncludeCases;
+var
+  Directives: string;
+  I: Integer;
+begin
+  CheckIncludes('include depth boundary', '{$I chain.inc}{$IFNDEF REACHED}bad{$ENDIF}', 64, 64);
+  CheckIncludes('include depth exceeded', '{$I chain.inc}', 65, 64, 'Include nesting limit');
+  CheckIncludes('include depth without defines', '{$I chain.inc}', 65, 64, 'Include nesting limit', False);
+  CheckIncludes('guarded re-entry', '{$I guard.inc}', 0, 2);
+  Directives := '';
+  for I := 1 to 80 do
+    Directives := Directives + '{$I empty.inc} ';
+  CheckIncludes('sequential includes', Directives, 0, 80);
+  CheckIncludes('parenthesized include', '(*$INCLUDE empty.inc*)', 0, 1);
+  CheckIncludes('inactive include', '{$IFDEF MISSING}(*$I empty.inc *){$ENDIF}', 0, 0);
+  CheckIncludes('missing include name', '{$I }', 0, 0, 'Missing include filename');
+  CheckIncludes('unterminated include', '(*$I empty.inc', 0, 0, 'Unterminated include directive');
+  CheckIncludes('unterminated quoted name', '{$I ''empty.inc}', 0, 0, 'Unterminated include filename');
+  CheckIncludes('empty include name', '{$I ''''}', 0, 0, 'Missing include filename');
 end;
 
 procedure CollectSnippets(const Folder: string; Files: TStrings);
@@ -394,6 +488,7 @@ begin
   try
     Require(ParamCount = 1, 'Usage: DelphiASTRegression <snippet-directory>');
     RunSnippets(ExpandFileName(ParamStr(1)));
+    RunIncludeCases;
     RunContracts;
     CheckNumbers;
   except

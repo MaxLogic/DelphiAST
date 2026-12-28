@@ -71,6 +71,7 @@ var
   mHashTable: array[#0..#127] of Integer;
 
 type
+  EIncludeDirectiveError = class(EIncludeError);
   TmwBasePasLex = class;
   TDirectiveEvent = procedure(Sender: TmwBasePasLex) of object;
   TCommentEvent = procedure(Sender: TObject; const Text: string) of object;
@@ -300,6 +301,7 @@ type
     procedure SetRunPos(const Value: Integer);
     procedure SetSharedBuffer(SharedBuffer: PBufferRec);
     procedure DisposeBuffer(Buf: PBufferRec);
+    procedure ReleaseSource;
     function GetFileName: string;
     procedure UpdateScopedEnums;
     procedure DoOnComment(const CommentText: string);
@@ -1320,10 +1322,11 @@ end;
 
 destructor TmwBasePasLex.Destroy;
 begin
-  if not FBuffer.SharedBuffer then
-    FreeMem(FBuffer.Buf);
-
-  Dispose(FBuffer);
+  if Assigned(FBuffer) then
+  begin
+    ReleaseSource;
+    Dispose(FBuffer);
+  end;
 
   ClearDefines; //If we don't do this, we get a memory leak
   inherited Destroy;
@@ -1354,6 +1357,7 @@ end;
 
 procedure TmwBasePasLex.SetOrigin(const NewValue: string);
 begin
+  ReleaseSource;
   BufferSize := (Length(NewValue) + 1) * SizeOf(Char);
 
   GetMem(FBuffer.Buf, BufferSize);
@@ -1369,7 +1373,7 @@ begin
   Next;
 end;
 
-procedure TmwBasePasLex.SetSharedBuffer(SharedBuffer: PBufferRec);
+procedure TmwBasePasLex.ReleaseSource;
 var
   NextBuffer: PBufferRec;
 begin
@@ -1383,6 +1387,13 @@ begin
   if not FBuffer.SharedBuffer and Assigned(FBuffer.Buf) then
     FreeMem(FBuffer.Buf);
 
+  FBuffer.Buf := nil;
+  FBuffer.SharedBuffer := False;
+end;
+
+procedure TmwBasePasLex.SetSharedBuffer(SharedBuffer: PBufferRec);
+begin
+  ReleaseSource;
   FBuffer.Buf := SharedBuffer.Buf;
   FBuffer.Run := SharedBuffer.Run;
   FBuffer.LineNumber := SharedBuffer.LineNumber;
@@ -2427,7 +2438,7 @@ begin
       end;
     PtIncludeDirect:
       begin
-        if Assigned(FIncludeHandler) then
+        if Assigned(FIncludeHandler) and (FDefineStack = 0) then
           IncludeFile;
       end;
     PtResourceDirect:
@@ -2841,36 +2852,56 @@ end;
 
 function TmwBasePasLex.GetIncludeFileNameFromToken(const IncludeToken: string): string;
 var
-  FileNameStartPos, CurrentPos: integer;
-  TrimmedToken: string;
-  QuotedFileName: Boolean;
+  Start, Current, Last: Integer;
+  Quoted: Boolean;
 begin
-  TrimmedToken := Trim(IncludeToken);
-  CurrentPos := 1;
-  while TrimmedToken[CurrentPos] > #32 do
-    inc(CurrentPos);
-  while TrimmedToken[CurrentPos] <= #32 do
-    inc(CurrentPos);
-  QuotedFileName := TrimmedToken[CurrentPos] = '''';
-  if QuotedFileName then
-    inc(CurrentPos);
-  FileNameStartPos := CurrentPos;
-  while (TrimmedToken[CurrentPos] <> '}')
-    and (TrimmedToken[CurrentPos] <> '''')
-    and ((TrimmedToken[CurrentPos] > #32) or QuotedFileName)
-  do
-    inc(CurrentPos);
+  Last := Length(IncludeToken);
+  if (IncludeToken[1] = '{') and (IncludeToken[Last] = '}') then
+    Dec(Last)
+  else if (IncludeToken[1] = '(') and (Copy(IncludeToken, Last - 1, 2) = '*)') then
+    Dec(Last, 2)
+  else
+    raise EIncludeDirectiveError.Create('Unterminated include directive');
 
-  Result := Copy(TrimmedToken, FileNameStartPos, CurrentPos - FileNameStartPos);
+  Current := 1;
+  while (Current <= Last) and (IncludeToken[Current] > #32) do
+    Inc(Current);
+  while (Current <= Last) and (IncludeToken[Current] <= #32) do
+    Inc(Current);
+  Quoted := (Current <= Last) and (IncludeToken[Current] = #39);
+  if Quoted then
+    Inc(Current);
+  Start := Current;
+  while (Current <= Last) and (IncludeToken[Current] <> #39) and
+    (Quoted or (IncludeToken[Current] > #32)) do
+    Inc(Current);
+  if Quoted and (Current > Last) then
+    raise EIncludeDirectiveError.Create('Unterminated include filename');
+  if Current = Start then
+    raise EIncludeDirectiveError.Create('Missing include filename');
+  Result := Copy(IncludeToken, Start, Current - Start);
 end;
 
 procedure TmwBasePasLex.IncludeFile;
+const
+  MaxIncludeDepth = 64;
 var
-  IncludeName, IncludeDirective, Content, FileName: string;
-  NewBuffer: PBufferRec;
+  IncludeName, Content, FileName: string;
+  NewBuffer, Ancestor: PBufferRec;
+  Depth: Integer;
 begin
-  IncludeDirective := Token;
-  IncludeName := GetIncludeFileNameFromToken(IncludeDirective);
+  IncludeName := GetIncludeFileNameFromToken(Token);
+  // A file can re-enter under a conditional guard. Count active includes only.
+  Depth := 0;
+  Ancestor := FBuffer.Next;
+  while Assigned(Ancestor) do
+  begin
+    Inc(Depth);
+    if Depth >= MaxIncludeDepth then
+      raise EIncludeDirectiveError.CreateFmt('Include nesting limit (%d) exceeded: %s',
+        [MaxIncludeDepth, IncludeName]);
+    Ancestor := Ancestor.Next;
+  end;
 
   if FIncludeHandler.GetIncludeFileContent(FBuffer.FileName, IncludeName, Content, FileName) then
   begin
